@@ -1,7 +1,7 @@
 """Intent analysis module extracting structured query components from English questions."""
 
 import re
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from backend.config import get_settings
 from backend.models.schemas import IntentAnalysis
@@ -10,12 +10,12 @@ from backend.services.llm_provider import LLMProvider, LLMServiceError, get_defa
 
 INTENT_SYSTEM_INSTRUCTION = """
 You are the Intent Analyzer for QueryGuard, a natural-language-to-PostgreSQL analytics system.
-Given a user's English question and the database schema, extract structured intent slots.
+Given a user's English question and the active database schema, extract structured intent slots.
 Return ONLY valid JSON with keys:
-- requested_entities: list of strings (e.g., ["customers", "orders"])
-- metrics: list of strings (e.g., ["total spending", "order count"])
-- filters: list of strings (e.g., ["status = 'delivered'", "city = 'Mumbai'"])
-- sorting: string or null (e.g., "descending by total revenue")
+- requested_entities: list of table or entity strings from the schema (e.g., ["employees", "departments"])
+- metrics: list of strings (e.g., ["total salary", "headcount", "total spending"])
+- filters: list of strings (e.g., ["department = 'Engineering'", "salary > 50000"])
+- sorting: string or null (e.g., "descending by salary")
 - date_time_conditions: string or null (e.g., "last 30 days", "year 2026")
 - limit: integer or null (e.g., 5 for "top 5")
 - missing_information: list of strings describing unclear metrics, definitions, or missing timeframes
@@ -37,32 +37,78 @@ class IntentAnalyzer:
         return None
 
     @staticmethod
-    def _heuristic_analyze(question: str) -> IntentAnalysis:
+    def _extract_tables_from_prompt(schema_prompt: str) -> List[str]:
+        return re.findall(r"^Table\s+([a-zA-Z_][a-zA-Z0-9_]*)", schema_prompt, flags=re.MULTILINE)
+
+    @staticmethod
+    def _heuristic_analyze(
+        question: str,
+        schema_tables: Optional[List[str]] = None,
+        schema_dict: Optional[Dict[str, List[str]]] = None,
+    ) -> IntentAnalysis:
         q = question.lower()
         entities: List[str] = []
-        for word, table in [
-            ("customer", "customers"),
-            ("client", "customers"),
-            ("buyer", "customers"),
-            ("product", "products"),
-            ("item", "order_items"),
-            ("category", "products"),
-            ("order", "orders"),
-            ("sale", "orders"),
-            ("revenue", "orders"),
-        ]:
-            if word in q and table not in entities:
-                entities.append(table)
+
+        # 1. Dynamic matching against active schema tables and their singular forms
+        active_tables = list(schema_dict.keys()) if schema_dict else (schema_tables or [])
+        for table in active_tables:
+            t_lower = table.lower()
+            singular = t_lower[:-3] + "y" if t_lower.endswith("ies") else t_lower.rstrip("s")
+            if re.search(rf"\b(?:{re.escape(t_lower)}|{re.escape(singular)})\b", q):
+                if table not in entities:
+                    entities.append(table)
+
+        # 2. Helpful synonym fallback for sample e-commerce schema when present
+        active_lower = {t.lower() for t in active_tables}
+        if not active_lower or {"customers", "orders", "products"}.issubset(active_lower):
+            for word, table in [
+                ("customer", "customers"),
+                ("client", "customers"),
+                ("buyer", "customers"),
+                ("product", "products"),
+                ("item", "order_items"),
+                ("category", "products"),
+                ("order", "orders"),
+                ("sale", "orders"),
+                ("revenue", "orders"),
+            ]:
+                if word in q and table not in entities and (not active_lower or table in active_lower):
+                    entities.append(table)
 
         metrics: List[str] = []
-        if any(k in q for k in ("revenue", "spending", "spend", "sales", "amount", "value")):
-            metrics.append("monetary_total")
-        if any(k in q for k in ("count", "how many", "number of", "most orders")):
+        if any(
+            k in q
+            for k in (
+                "revenue",
+                "spending",
+                "spend",
+                "sales",
+                "amount",
+                "value",
+                "salary",
+                "salaries",
+                "wage",
+                "pay",
+                "budget",
+                "income",
+                "profit",
+                "price",
+                "cost",
+                "earning",
+            )
+        ):
+            metrics.append("monetary_or_numeric_measure")
+        if any(k in q for k in ("count", "how many", "number of", "most orders", "headcount", "total employees")):
             metrics.append("count")
         if any(k in q for k in ("average", "avg", "mean")):
             metrics.append("average")
         if any(k in q for k in ("quantity", "units", "units sold")):
             metrics.append("quantity")
+
+        # Also recognize explicit numeric comparisons (e.g., "earning more than 50000")
+        if re.search(r"\b(?:more than|greater than|less than|above|below|over|under|at least|between)\s+\d+", q):
+            if "numeric_threshold_filter" not in metrics:
+                metrics.append("numeric_threshold_filter")
 
         limit: Optional[int] = None
         top_match = re.search(r"\b(?:top|first|last)\s+(\d+)\b", q)
@@ -87,7 +133,7 @@ class IntentAnalyzer:
 
         return IntentAnalysis(
             original_question=question,
-            requested_entities=entities or ["orders"],
+            requested_entities=entities or (active_tables[:1] if active_tables else []),
             metrics=metrics,
             filters=[],
             sorting=sorting,
@@ -97,9 +143,15 @@ class IntentAnalyzer:
             summary=f"Query requesting {', '.join(entities) if entities else 'database records'}.",
         )
 
-    def analyze(self, question: str, schema_prompt: str) -> IntentAnalysis:
+    def analyze(
+        self,
+        question: str,
+        schema_prompt: str,
+        schema_dict: Optional[Dict[str, List[str]]] = None,
+    ) -> IntentAnalysis:
         """Analyze user question via Gemini when configured, or heuristic extraction as fallback."""
-        heuristic = self._heuristic_analyze(question)
+        schema_tables = self._extract_tables_from_prompt(schema_prompt)
+        heuristic = self._heuristic_analyze(question, schema_tables=schema_tables, schema_dict=schema_dict)
         llm = self._get_llm()
         if llm is None:
             return heuristic

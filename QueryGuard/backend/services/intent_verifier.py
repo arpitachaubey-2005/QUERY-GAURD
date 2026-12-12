@@ -13,15 +13,15 @@ from backend.services.llm_provider import LLMProvider, LLMServiceError, get_defa
 
 VERIFIER_SYSTEM_INSTRUCTION = """
 You are QueryGuard's Intent Verifier.
-Compare the user's clarified question with the generated PostgreSQL SELECT query and determine
-whether the SQL accurately measures, filters, sorts, and limits what the user asked for.
+Compare the user's clarified question with the generated PostgreSQL SELECT query against the provided schema
+and determine whether the SQL accurately measures, filters, sorts, and limits what the user asked for.
 
 Pay special attention to metric mismatches:
-- "highest total spending" / "total revenue" MUST aggregate/order by SUM(total_amount) or SUM(line_total), NOT COUNT(*).
-- "most orders" MUST aggregate/order by COUNT(order_id) / COUNT(*), NOT SUM(total_amount).
-- "average order value" MUST use AVG(total_amount), NOT SUM or COUNT alone.
+- "highest total spending" / "total revenue" / "total salary" MUST aggregate/order by SUM(...), NOT COUNT(*).
+- "most orders" / "headcount" / "number of ..." MUST aggregate/order by COUNT(...), NOT SUM(...).
+- "average ..." MUST use AVG(...), NOT SUM or COUNT alone.
 - "most units sold" MUST use SUM(quantity), NOT SUM(line_total) or COUNT.
-- Date ranges and top-N limits must match.
+- Filter thresholds (e.g., > 50000), date ranges, and top-N limits must match the user request.
 
 Note: This semantic check detects likely mismatches and is paired with deterministic AST rules.
 Return ONLY valid JSON:

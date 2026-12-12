@@ -773,6 +773,284 @@ a:focus-visible {
 }
 
 /* --------------------------------------------------------------------------
+   Stage 2: Database Selection, Connection Form & Status Banner
+   -------------------------------------------------------------------------- */
+
+.top-actions {
+  gap: 0.6rem;
+}
+
+.sidebar-mode-tag {
+  display: inline-block;
+  margin-top: 0.15rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.relationships-section {
+  margin-top: 1rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.relationships-title {
+  margin: 0 0 0.45rem;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.relationships-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.relationship-item {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+
+.db-status-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  padding: 1rem 1.25rem;
+}
+
+.compact-header {
+  margin-bottom: 0.25rem;
+}
+
+.db-banner-title {
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.db-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.btn-danger-outline {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: 0.5rem 1rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--danger);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 150ms ease;
+}
+
+.btn-danger-outline:hover:not(:disabled) {
+  background-color: var(--danger-bg);
+}
+
+.status-info {
+  color: var(--accent-hover);
+  background-color: var(--accent-soft);
+  border-color: #bfdbfe;
+}
+
+.warning-panel {
+  border-color: var(--warning-border);
+  background-color: var(--warning-bg);
+}
+
+.warning-message {
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--warning);
+}
+
+.large-title {
+  font-size: 1.2rem;
+}
+
+.db-options-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 1rem;
+  margin-top: 0.75rem;
+}
+
+.db-option-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1.25rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background-color: var(--bg-canvas);
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.db-option-card.is-active {
+  border-color: var(--accent);
+  background-color: var(--accent-soft);
+}
+
+.db-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  align-items: flex-start;
+}
+
+.db-card-title {
+  margin: 0.15rem 0 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+.db-card-desc {
+  margin: 0;
+  font-size: 0.9rem;
+  color: var(--text-secondary);
+}
+
+.full-width-btn {
+  width: 100%;
+}
+
+.connect-form-wrapper {
+  margin-top: 1.25rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.connect-form-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  margin-bottom: 1rem;
+}
+
+.connect-form {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.85rem 1rem;
+}
+
+.form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.form-field-full {
+  grid-column: 1 / -1;
+}
+
+.field-label {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.field-input {
+  min-height: 40px;
+  padding: 0.5rem 0.8rem;
+  font-size: 0.9rem;
+  color: var(--text-primary);
+  background-color: var(--bg-canvas);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+}
+
+.field-input:focus {
+  background-color: var(--bg-surface);
+  border-color: var(--accent);
+  outline: none;
+}
+
+.password-input-row {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.password-input-row .field-input {
+  flex: 1;
+}
+
+.connect-feedback {
+  padding: 0.75rem 1rem;
+  border-radius: var(--radius-md);
+  font-size: 0.88rem;
+  border: 1px solid var(--border-hairline);
+}
+
+.connect-feedback.is-success {
+  color: var(--success);
+  background-color: var(--success-bg);
+  border-color: var(--success-border);
+}
+
+.connect-feedback.is-error {
+  color: var(--danger);
+  background-color: var(--danger-bg);
+  border-color: var(--danger-border);
+}
+
+.connect-feedback.is-warning {
+  color: var(--warning);
+  background-color: var(--warning-bg);
+  border-color: var(--warning-border);
+}
+
+.connect-form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.readonly-guide {
+  margin-top: 1rem;
+  font-size: 0.84rem;
+  color: var(--text-secondary);
+}
+
+.readonly-guide summary {
+  cursor: pointer;
+  font-weight: 600;
+  margin-bottom: 0.5rem;
+}
+
+.compact-sql {
+  margin: 0.5rem 0 0;
+  font-size: 0.78rem;
+}
+
+/* --------------------------------------------------------------------------
    Responsive Rules (Tablet & Mobile)
    -------------------------------------------------------------------------- */
 
@@ -804,6 +1082,10 @@ a:focus-visible {
 
   .panel {
     padding: 1.1rem;
+  }
+
+  .form-grid {
+    grid-template-columns: 1fr;
   }
 
   .custom-clarify-row {

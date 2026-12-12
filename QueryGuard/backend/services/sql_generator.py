@@ -10,14 +10,14 @@ from backend.services.llm_provider import LLMProvider, get_default_llm_provider
 SQL_GEN_SYSTEM_INSTRUCTION = """
 You are QueryGuard's PostgreSQL SQL Generator.
 Generate ONE safe, read-only PostgreSQL SELECT query (or WITH CTE + SELECT) that answers
-the user's clarified question using ONLY the tables and columns in the provided schema.
+the user's clarified question using ONLY the tables, columns, and relationships in the provided schema.
 
 Strict Rules:
 1. Read-only ONLY: Never generate INSERT, UPDATE, DELETE, DROP, ALTER, TRUNCATE, CREATE, or multiple statements.
 2. PostgreSQL dialect ONLY: Use standard PostgreSQL functions (e.g., CURRENT_DATE - INTERVAL '30 days', DATE_TRUNC, COALESCE, ROUND).
-3. Exclude cancelled orders (`status <> 'cancelled'`) when calculating customer spending or product revenue unless the user specifically asks for cancelled orders.
-4. Use exact column names from the schema (`full_name`, `product_name`, `total_amount`, `line_total`, `order_date`, etc.).
-5. Include clear column aliases (e.g., AS total_spending, AS order_count) and sensible ORDER BY + LIMIT (<= 200).
+3. Use ONLY exact table names and column names present in the provided schema. Never invent columns or tables.
+4. Only exclude cancelled records (e.g., status <> 'cancelled') if the provided schema actually contains an order/status column where that filter makes sense.
+5. Include clear column aliases (e.g., AS total_spending, AS employee_count) and sensible ORDER BY + LIMIT (<= 200).
 6. Return ONLY valid JSON with:
    - sql: string (valid PostgreSQL SELECT statement, no markdown fences)
    - interpretation: 1-sentence statement of how the question was interpreted
@@ -71,6 +71,6 @@ class SQLGenerator:
         return SQLGenerationResult(
             sql=cleaned_sql,
             interpretation=str(data.get("interpretation") or clarified_question),
-            explanation=str(data.get("explanation") or "Executes a read-only SELECT query against the e-commerce schema."),
+            explanation=str(data.get("explanation") or "Executes a read-only SELECT query against the active PostgreSQL schema."),
             tables_used=[str(t) for t in (data.get("tables_used") or [])],
         )

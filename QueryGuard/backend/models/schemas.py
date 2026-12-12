@@ -41,8 +41,82 @@ class RelationshipSchema(BaseModel):
 
 class SchemaResponse(BaseModel):
     database_name: str
+    mode: Literal["sample", "custom"] = "sample"
     tables: List[TableSchema]
     relationships: List[RelationshipSchema]
+
+
+# ---------------------------------------------------------------------------
+# Stage 2: Custom Database Connection Models (Credentials Never Returned)
+# ---------------------------------------------------------------------------
+
+class DatabaseConnectionRequest(BaseModel):
+    session_id: Optional[str] = Field(default=None, max_length=128)
+    connection_name: Optional[str] = Field(default=None, max_length=80)
+    db_type: Literal["postgresql"] = "postgresql"
+    host: str = Field(..., min_length=1, max_length=255)
+    port: int = Field(default=5432, ge=1, le=65535)
+    database_name: str = Field(..., min_length=1, max_length=128)
+    username: str = Field(..., min_length=1, max_length=128)
+    password: str = Field(default="", max_length=256)
+
+    @field_validator("host", "database_name", "username")
+    @classmethod
+    def strip_required_text(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Field cannot be empty or whitespace.")
+        return cleaned
+
+    @field_validator("connection_name")
+    @classmethod
+    def strip_optional_name(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+
+class TestConnectionResponse(BaseModel):
+    success: bool
+    message: str
+    database_name: str
+    is_readonly_account: bool = True
+    security_warning: Optional[str] = None
+    table_count: int = 0
+
+
+class ConnectDatabaseResponse(BaseModel):
+    success: bool
+    message: str
+    session_id: str
+    mode: Literal["sample", "custom"]
+    connection_name: Optional[str] = None
+    database_name: str
+    is_readonly_account: bool = True
+    security_warning: Optional[str] = None
+    schema_info: SchemaResponse = Field(..., alias="schema")
+
+    model_config = {"populate_by_name": True}
+
+
+class DisconnectDatabaseResponse(BaseModel):
+    success: bool
+    message: str
+    session_id: str
+    mode: Literal["sample"] = "sample"
+
+
+class DatabaseStatusResponse(BaseModel):
+    session_id: str
+    mode: Literal["sample", "custom"]
+    connected: bool
+    connection_name: Optional[str] = None
+    database_name: str
+    host_display: Optional[str] = None
+    is_readonly_account: bool = True
+    security_warning: Optional[str] = None
+    table_count: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -82,6 +156,7 @@ class ClarificationSession(BaseModel):
     intent: IntentAnalysis
     ambiguity: AmbiguityResult
     created_at_ts: float
+    db_mode: Literal["sample", "custom"] = "sample"
     resolved: bool = False
     selected_clarification: Optional[str] = None
 
@@ -149,6 +224,7 @@ class ClarifyRequest(BaseModel):
 class ExecuteRequest(BaseModel):
     sql: str = Field(..., min_length=6, max_length=4000)
     clarified_intent: str = Field(..., min_length=3, max_length=800)
+    session_id: Optional[str] = None
 
 
 class FormattedQueryResponse(BaseModel):

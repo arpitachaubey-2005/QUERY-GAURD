@@ -179,135 +179,51 @@ class DatabaseManager:
     def get_schema_metadata(self) -> SchemaResponse:
         """Fetch live PostgreSQL schema metadata, falling back to canonical schema if DB is offline."""
         settings = get_settings()
+        descriptions = {t.table_name: t.description for t in CANONICAL_SCHEMA_TABLES}
         try:
+            from backend.services.schema_inspector import schema_inspector
+
             with self._connection() as conn:
-                with conn.cursor(row_factory=dict_row) as cur:
-                    cur.execute(
-                        """
-                        SELECT table_name, column_name, data_type, is_nullable
-                        FROM information_schema.columns
-                        WHERE table_schema = 'public'
-                        ORDER BY table_name, ordinal_position;
-                        """
-                    )
-                    col_rows = cur.fetchall()
+                schema = schema_inspector.inspect_connection(
+                    conn,
+                    database_name=settings.db_name,
+                    mode="sample",
+                    default_descriptions=descriptions,
+                )
 
-                    cur.execute(
-                        """
-                        SELECT
-                            tc.table_name,
-                            kcu.column_name,
-                            tc.constraint_type,
-                            ccu.table_name AS foreign_table_name,
-                            ccu.column_name AS foreign_column_name
-                        FROM information_schema.table_constraints AS tc
-                        JOIN information_schema.key_column_usage AS kcu
-                            ON tc.constraint_name = kcu.constraint_name
-                           AND tc.table_schema = kcu.table_schema
-                        LEFT JOIN information_schema.constraint_column_usage AS ccu
-                            ON ccu.constraint_name = tc.constraint_name
-                           AND ccu.table_schema = tc.table_schema
-                        WHERE tc.table_schema = 'public'
-                          AND tc.constraint_type IN ('PRIMARY KEY', 'FOREIGN KEY');
-                        """
-                    )
-                    constraint_rows = cur.fetchall()
-
-            if not col_rows:
+            if not schema.tables:
                 return SchemaResponse(
                     database_name=settings.db_name,
+                    mode="sample",
                     tables=CANONICAL_SCHEMA_TABLES,
                     relationships=CANONICAL_RELATIONSHIPS,
                 )
 
-            pk_map = set()
-            fk_map: Dict[Tuple[str, str], str] = {}
-            relationships: List[RelationshipSchema] = []
-
-            for row in constraint_rows:
-                key = (row["table_name"], row["column_name"])
-                if row["constraint_type"] == "PRIMARY KEY":
-                    pk_map.add(key)
-                elif row["constraint_type"] == "FOREIGN KEY" and row["foreign_table_name"]:
-                    ref = f"{row['foreign_table_name']}.{row['foreign_column_name']}"
-                    fk_map[key] = ref
-                    relationships.append(
-                        RelationshipSchema(
-                            from_table=row["table_name"],
-                            from_column=row["column_name"],
-                            to_table=row["foreign_table_name"],
-                            to_column=row["foreign_column_name"],
-                            relationship_type="many-to-one",
-                        )
-                    )
-
-            descriptions = {t.table_name: t.description for t in CANONICAL_SCHEMA_TABLES}
-            grouped: Dict[str, List[ColumnSchema]] = {}
-            for row in col_rows:
-                tname = row["table_name"]
-                cname = row["column_name"]
-                grouped.setdefault(tname, []).append(
-                    ColumnSchema(
-                        name=cname,
-                        data_type=row["data_type"],
-                        is_nullable=(row["is_nullable"] == "YES"),
-                        is_primary_key=(tname, cname) in pk_map,
-                        is_foreign_key=(tname, cname) in fk_map,
-                        references=fk_map.get((tname, cname)),
-                    )
-                )
-
-            tables = [
-                TableSchema(
-                    table_name=tname,
-                    description=descriptions.get(tname, "Database table."),
-                    columns=cols,
-                )
-                for tname, cols in grouped.items()
-            ]
             return SchemaResponse(
-                database_name=settings.db_name,
-                tables=tables,
-                relationships=relationships or CANONICAL_RELATIONSHIPS,
+                database_name=schema.database_name,
+                mode="sample",
+                tables=schema.tables,
+                relationships=schema.relationships or CANONICAL_RELATIONSHIPS,
             )
         except Exception:
             return SchemaResponse(
                 database_name=settings.db_name,
+                mode="sample",
                 tables=CANONICAL_SCHEMA_TABLES,
                 relationships=CANONICAL_RELATIONSHIPS,
             )
 
     def get_schema_dict(self) -> Dict[str, List[str]]:
         """Return {table_name: [column_names]} map for SQLGlot schema compatibility validation."""
-        schema = self.get_schema_metadata()
-        return {
-            table.table_name: [col.name for col in table.columns]
-            for table in schema.tables
-        }
+        from backend.services.schema_inspector import schema_inspector
+
+        return schema_inspector.to_schema_dict(self.get_schema_metadata())
 
     def get_schema_prompt_text(self) -> str:
         """Render schema + relationships as concise DDL-like text for Gemini prompts."""
-        schema = self.get_schema_metadata()
-        lines: List[str] = ["PostgreSQL Database Schema:"]
-        for table in schema.tables:
-            lines.append(f"\nTable {table.table_name} ({table.description}):")
-            for col in table.columns:
-                flags = []
-                if col.is_primary_key:
-                    flags.append("PK")
-                if col.is_foreign_key and col.references:
-                    flags.append(f"FK -> {col.references}")
-                if not col.is_nullable:
-                    flags.append("NOT NULL")
-                flag_str = f" [{', '.join(flags)}]" if flags else ""
-                lines.append(f"  - {col.name}: {col.data_type}{flag_str}")
+        from backend.services.schema_inspector import schema_inspector
 
-        lines.append("\nTable Relationships:")
-        for rel in schema.relationships:
-            lines.append(
-                f"  - {rel.from_table}.{rel.from_column} -> {rel.to_table}.{rel.to_column} ({rel.relationship_type})"
-            )
-        return "\n".join(lines)
+        return schema_inspector.to_schema_prompt_text(self.get_schema_metadata())
 
     @staticmethod
     def _serialize_value(value: Any) -> Any:

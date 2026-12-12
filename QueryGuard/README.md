@@ -1,65 +1,72 @@
 # QueryGuard — An Ambiguity-Aware and Self-Verifying Natural Language to SQL System
 
-QueryGuard is a full-stack Text-to-SQL web application designed for querying relational PostgreSQL databases in plain English—with built-in **ambiguity detection**, **interactive clarification**, **SQLGlot AST validation**, **intent verification**, and **strict read-only database execution**.
+QueryGuard is a full-stack Text-to-SQL web application designed for querying relational PostgreSQL databases in plain English—with built-in **ambiguity detection**, **interactive clarification**, **dynamic schema discovery**, **SQLGlot AST validation**, **intent verification**, and **strict read-only database execution**.
+
+QueryGuard supports two seamless modes sharing the same intelligence and safety pipeline:
+1. **Try Sample Database:** Preloaded 4-table e-commerce database (`customers`, `products`, `orders`, `order_items`) ready immediately for demos.
+2. **Connect Your Own Database:** Connect any PostgreSQL database via the UI, inspect its tables/columns/foreign-key relationships automatically, and ask questions about your own data in plain English.
 
 ---
 
 ## 1. Problem Statement
 Conventional Text-to-SQL tools convert an English question straight into SQL in a single pass. This creates two major failure modes:
-1. **Silent Ambiguity Guessing:** Questions such as *"Show me the best customers"* or *"Show recent orders"* have multiple valid interpretations. Naive systems guess silently without asking the user.
-2. **Unsafe or Mismatched SQL:** An LLM may hallucinate column names, emit destructive statements, or generate valid SQL that ranks by the wrong metric (for example, counting orders instead of summing total revenue).
+1. **Silent Ambiguity Guessing:** Questions such as *"Show me the best customers"* or *"Show me the best employees"* have multiple valid interpretations. Naive systems guess silently without asking the user.
+2. **Unsafe or Mismatched SQL:** An LLM may hallucinate column names, emit destructive statements, or generate valid SQL that ranks by the wrong metric (for example, counting records instead of summing totals).
 
 ---
 
-## 2. Objectives
-- Analyze natural-language questions to extract entities, metrics, filters, sorting, date bounds, and missing slots.
-- Detect genuine ambiguity and ask focused clarification questions without over-clarifying clear queries.
-- Preserve user clarification context across API calls and ground SQL generation in the real PostgreSQL schema.
-- Enforce multi-layer SQL safety using **SQLGlot AST parsing** plus a **read-only PostgreSQL role** and **statement timeouts**.
-- Verify semantic alignment between clarified user intent and generated SQL before execution.
-
----
-
-## 3. Key Features
-- **Ambiguity Detection & Interactive Clarification:** Detects vague metrics/timeframes (e.g., *best customers*, *top products*, *recent orders*) and presents clickable options plus a custom clarification box.
+## 2. Key Features
+- **Two Database Modes:**
+  - **Sample Database Mode:** Preloaded e-commerce database with 100-question evaluation dataset.
+  - **Connect Your Own PostgreSQL Database Mode:** Test connection, connect with session isolation, inspect live schema (`information_schema`), view table relationships, and disconnect cleanly back to Sample Mode.
+- **Automatic Schema Inspection (`SchemaInspector`):** Discovers public tables, column names, data types, nullability, Primary Keys (`PK`), Foreign Keys (`FK`), and join relationships—without reading actual table rows.
+- **Ambiguity Detection & Interactive Clarification:** Detects vague metrics or timeframes and presents clickable clarification options plus a custom clarification box.
 - **Modular Gemini Integration:** Backend-only `google-genai` integration behind an abstract `LLMProvider` interface so other LLM providers can be swapped in easily.
-- **SQLGlot AST Guardrails:** Rejects `INSERT`, `UPDATE`, `DELETE`, `DROP`, `ALTER`, `TRUNCATE`, `CREATE`, `SELECT INTO`, multi-statement payloads, system tables, and unknown tables/columns.
-- **Intent Self-Verification:** Combines deterministic AST metric/sort/limit checks with semantic verification and 1-step guarded regeneration if a mismatch is detected.
-- **Read-Only PostgreSQL Execution:** Connects using a restricted `queryguard_readonly` role inside `SET LOCAL TRANSACTION READ ONLY` with a 5-second `statement_timeout`.
-- **Clean SaaS Dashboard:** Responsive HTML/CSS/Vanilla JS interface with live schema sidebar, SQL preview, validation/verification status, explanation panel, filterable results table, and CSV export.
+- **SQLGlot AST Guardrails (`SQLValidator`):** Rejects `INSERT`, `UPDATE`, `DELETE`, `DROP`, `ALTER`, `TRUNCATE`, `CREATE`, `SELECT INTO`, multi-statement payloads, system tables (`pg_catalog`, `information_schema`), and unknown tables/columns against the **active database's discovered schema**.
+- **Intent Self-Verification (`IntentVerifier`):** Combines deterministic AST metric/sort/limit checks with semantic verification and 1-step guarded regeneration if a mismatch is detected.
+- **Read-Only & Network Security Hardening:**
+  - Enforces `SET LOCAL TRANSACTION READ ONLY`, 5-second `statement_timeout`, and row limits (`MAX_RESULT_ROWS=200`).
+  - Validates hosts/ports and blocks private/internal/metadata network targets (`BLOCK_PRIVATE_NETWORK_CUSTOM_DB=true`).
+  - Checks whether a custom PostgreSQL user holds write privileges and displays a security recommendation if so.
+  - Keeps credentials in server-side memory only per `session_id` (never returned in API responses or stored in `localStorage` / `sessionStorage` / URLs / logs).
 
 ---
 
-## 4. System Architecture & Workflow
+## 3. System Architecture & Workflow (Stage 1 + Stage 2)
 
 ```text
-User Question (HTML/CSS/JS)
+User Selects Mode (HTML/CSS/JS)
+  ├──► Option 1: Sample Database (queryguard_db)
+  └──► Option 2: Connect Your Own PostgreSQL ──► POST /api/database/connect
+          ├── ConnectionManager (SSRF check + session-isolated ConnectionPool)
+          ├── Privilege Audit (warns if account has write privileges)
+          └── SchemaInspector (tables, columns, PKs, FKs, relationships)
   │
-  ▼  POST /query
-FastAPI Backend
+  ▼  POST /query (includes session_id)
+FastAPI Backend resolves active schema context (Sample or Custom for session_id)
   ├──► IntentAnalyzer (entities, metrics, filters, dates, limits)
   ├──► AmbiguityDetector
-  │       ├── Ambiguous ──► ClarificationManager (saves session) ──► User selects option ──► POST /clarify
-  │       └── Clear ──────────────────────────────────────────────────────────────────────┐
-  ▼                                                                                       ▼
-SQLGenerator (Gemini API + Live Schema + Clarified Intent) ◄──────────────────────────────┘
+  │       ├── Ambiguous ──► ClarificationManager (saves session + db_mode) ──► POST /clarify
+  │       └── Clear ──────────────────────────────────────────────────────────────────┐
+  ▼                                                                                   ▼
+SQLGenerator (Gemini API + Active Schema + Clarified Intent) ◄────────────────────────┘
   │
   ▼
-SQLValidator (SQLGlot AST + Schema Allowlist + LIMIT Guard)
+SQLValidator (SQLGlot AST + Active Schema Allowlist + LIMIT Guard)
   │
   ▼
 IntentVerifier (Deterministic AST + Semantic Match; 1 retry on mismatch)
   │
   ▼
-DatabaseManager (PostgreSQL queryguard_readonly + READ ONLY Tx + timeout)
+Active Pool Executor (SET LOCAL TRANSACTION READ ONLY + statement_timeout)
   │
   ▼
-ResultFormatter ──► Dashboard (Results Table, SQL, Explanation, Status)
+ResultFormatter ──► Dashboard (Results Table, SQL, Explanation, CSV Export)
 ```
 
 ---
 
-## 5. Technology Stack
+## 4. Technology Stack
 - **Frontend:** HTML5, CSS3, Vanilla JavaScript (`fetch` API)
 - **Backend:** Python 3.11+, FastAPI, Uvicorn, Pydantic v2
 - **Database:** PostgreSQL 15+ (`psycopg` + `psycopg_pool`)
@@ -69,21 +76,7 @@ ResultFormatter ──► Dashboard (Results Table, SQL, Explanation, Status)
 
 ---
 
-## 6. Database Schema (`queryguard_db`)
-
-1. **`customers`**: `customer_id` (PK), `full_name`, `email` (UNIQUE), `city`, `country`, `segment` (`Retail` / `Corporate` / `VIP`), `created_at`
-2. **`products`**: `product_id` (PK), `product_name`, `category`, `sku` (UNIQUE), `unit_price`, `stock_quantity`, `is_active`, `created_at`
-3. **`orders`**: `order_id` (PK), `customer_id` (FK → `customers.customer_id`), `order_date`, `status` (`pending` / `processing` / `shipped` / `delivered` / `cancelled`), `shipping_city`, `total_amount`
-4. **`order_items`**: `order_item_id` (PK), `order_id` (FK → `orders.order_id`), `product_id` (FK → `products.product_id`), `quantity`, `unit_price`, `discount_percent`, `line_total`
-
-### Relationships
-- `customers (1) ──< (N) orders`
-- `orders (1) ──< (N) order_items`
-- `products (1) ──< (N) order_items`
-
----
-
-## 7. Project Structure
+## 5. Project Structure
 
 ```text
 QueryGuard/
@@ -95,8 +88,11 @@ QueryGuard/
 │   ├── routes/
 │   │   ├── health.py
 │   │   ├── schema_routes.py
+│   │   ├── database_routes.py
 │   │   └── query_routes.py
 │   ├── services/
+│   │   ├── connection_manager.py
+│   │   ├── schema_inspector.py
 │   │   ├── llm_provider.py
 │   │   ├── intent_analyzer.py
 │   │   ├── ambiguity_detector.py
@@ -109,7 +105,8 @@ QueryGuard/
 │   │   ├── test_sql_validator.py
 │   │   ├── test_ambiguity_and_clarification.py
 │   │   ├── test_intent_verifier.py
-│   │   └── test_api_pipeline.py
+│   │   ├── test_api_pipeline.py
+│   │   └── test_connection_and_schema.py
 │   └── requirements.txt
 ├── frontend/
 │   ├── index.html
@@ -128,19 +125,16 @@ QueryGuard/
 
 ---
 
-## 8. Step-by-Step Setup on Windows (Using VS Code)
+## 6. Step-by-Step Setup on Windows (Using VS Code)
 
 ### Prerequisites
-1. **Python 3.11+** installed from [python.org](https://www.python.org/downloads/) (check **"Add Python to PATH"** during installation).
-2. **PostgreSQL 15+** installed from [postgresql.org](https://www.postgresql.org/download/windows/) (note the `postgres` superuser password you set).
+1. **Python 3.11+** installed from [python.org](https://www.python.org/downloads/) (check **"Add Python to PATH"**).
+2. **PostgreSQL 15+** installed from [postgresql.org](https://www.postgresql.org/download/windows/).
 3. **VS Code** with the Python extension installed.
 4. **Google Gemini API Key** from [Google AI Studio](https://aistudio.google.com/apikey).
 
----
-
 ### Step 1: Open Project & Create Virtual Environment
-Open VS Code → **File → Open Folder** → select `QueryGuard`.
-Open the VS Code integrated terminal (**Terminal → New Terminal**, PowerShell or Command Prompt) inside `QueryGuard\`:
+Open `QueryGuard\` in VS Code and run in PowerShell:
 
 ```powershell
 python -m venv .venv
@@ -148,23 +142,20 @@ python -m venv .venv
 pip install -r backend\requirements.txt
 ```
 
----
+### Step 2: Set Up the Sample Database (`queryguard_db`)
+In **pgAdmin 4** or **psql**:
 
-### Step 2: Set Up PostgreSQL Database & Read-Only User
-Open **pgAdmin 4** or **SQL Shell (psql)** as the `postgres` user:
-
-1. Create the database:
 ```sql
 CREATE DATABASE queryguard_db;
 ```
 
-2. Connect to `queryguard_db` (`\c queryguard_db` in psql) and run `database/schema.sql` and `database/seed.sql`:
+Load schema and sample data:
 ```powershell
 psql -U postgres -d queryguard_db -f database\schema.sql
 psql -U postgres -d queryguard_db -f database\seed.sql
 ```
 
-3. Create the restricted read-only account for QueryGuard (inside `psql -U postgres -d queryguard_db`):
+Create the restricted read-only user for the Sample Database:
 ```sql
 CREATE ROLE queryguard_readonly WITH LOGIN PASSWORD 'YourStrongReadOnlyPass123!';
 REVOKE ALL ON SCHEMA public FROM queryguard_readonly;
@@ -173,16 +164,12 @@ GRANT USAGE ON SCHEMA public TO queryguard_readonly;
 GRANT SELECT ON customers, products, orders, order_items TO queryguard_readonly;
 ```
 
----
-
 ### Step 3: Configure Environment Variables
-In the `QueryGuard\` folder, copy `.env.example` to `.env`:
-
 ```powershell
 copy .env.example .env
 ```
 
-Edit `.env` in VS Code and fill in your values:
+Edit `.env`:
 ```env
 GEMINI_API_KEY=your_real_gemini_api_key
 GEMINI_MODEL=gemini-2.5-flash
@@ -192,38 +179,90 @@ DB_PORT=5432
 DB_NAME=queryguard_db
 DB_USER=queryguard_readonly
 DB_PASSWORD=YourStrongReadOnlyPass123!
+
+# Stage 2 Custom Database Security Controls
+ALLOW_LOCAL_CUSTOM_DB=true
+BLOCK_PRIVATE_NETWORK_CUSTOM_DB=true
+ALLOWED_CUSTOM_DB_HOSTS=
+CUSTOM_DB_TTL_SECONDS=3600
 ```
 *(Never commit `.env` to GitHub—`.gitignore` already excludes it.)*
 
----
-
-### Step 4: Start the Backend Server
-From the `QueryGuard\` root terminal (with `.venv` activated):
-
+### Step 4: Start the Backend & Open Dashboard
 ```powershell
 uvicorn backend.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-Verify API docs at: `http://127.0.0.1:8000/docs` and health check at `http://127.0.0.1:8000/health`.
+Open `http://127.0.0.1:8000/` in your browser (or `http://127.0.0.1:8000/docs` for Swagger API docs).
 
 ---
 
-### Step 5: Open the Frontend Dashboard
-You have two options:
-- **Option 1 (Easiest):** Open `http://127.0.0.1:8000/` directly in your browser (FastAPI automatically serves `frontend/index.html`, `style.css`, and `script.js`).
-- **Option 2 (VS Code Live Server):** Right-click `frontend/index.html` → **Open with Live Server** (`http://127.0.0.1:5500/frontend/index.html`). `script.js` automatically targets `http://127.0.0.1:8000`.
+## 7. Creating a Read-Only PostgreSQL User for Your Own Database (Recommended)
+
+Before connecting an external PostgreSQL database in Stage 2, create a dedicated read-only role so PostgreSQL itself enforces read-only access:
+
+```sql
+CREATE ROLE queryguard_ro WITH LOGIN PASSWORD 'StrongReadOnlyPassword!';
+REVOKE ALL ON SCHEMA public FROM queryguard_ro;
+GRANT CONNECT ON DATABASE your_database TO queryguard_ro;
+GRANT USAGE ON SCHEMA public TO queryguard_ro;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO queryguard_ro;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO queryguard_ro;
+```
+
+If you connect using an account that has `INSERT`/`UPDATE`/`DELETE` or superuser rights, QueryGuard will still protect every query using SQLGlot validation + `SET LOCAL TRANSACTION READ ONLY`, and will display a security notice recommending a read-only role.
+
+---
+
+## 8. Stage 2 Example Walkthrough: Custom Employee Database
+
+To test **"Connect Your Own Database"** locally, create a tiny HR database in PostgreSQL:
+
+```sql
+CREATE DATABASE company_hr;
+\c company_hr
+
+CREATE TABLE departments (
+    department_id SERIAL PRIMARY KEY,
+    department_name VARCHAR(80) NOT NULL UNIQUE
+);
+
+CREATE TABLE employees (
+    employee_id SERIAL PRIMARY KEY,
+    full_name VARCHAR(120) NOT NULL,
+    email VARCHAR(150) NOT NULL UNIQUE,
+    salary NUMERIC(10,2) NOT NULL,
+    hire_date DATE NOT NULL,
+    department_id INT NOT NULL REFERENCES departments(department_id)
+);
+
+INSERT INTO departments (department_name) VALUES ('Engineering'), ('Product'), ('Analytics');
+INSERT INTO employees (full_name, email, salary, hire_date, department_id) VALUES
+    ('Priya Nair', 'priya@company.com', 92000, '2023-04-10', 1),
+    ('Rohan Verma', 'rohan@company.com', 68000, '2024-01-15', 1),
+    ('Ananya Iyer', 'ananya@company.com', 54000, '2024-08-20', 2),
+    ('Kabir Mehta', 'kabir@company.com', 47000, '2025-02-01', 3);
+```
+
+1. Click **Connect Database** in the QueryGuard UI.
+2. Enter `Host: localhost`, `Port: 5432`, `Database name: company_hr`, `Username: queryguard_ro` (or `postgres`), and your password.
+3. Click **Test Connection**, then **Connect Database**.
+4. The left sidebar immediately updates with `departments`, `employees`, `PK`/`FK` indicators, and `employees.department_id -> departments.department_id`.
+5. Try asking:
+   - Clear query: *"Show employees earning more than 50000"*
+   - Join/aggregate query: *"Show employee count and average salary by department"*
+   - Ambiguous query: *"Show me the best employees"* → QueryGuard asks for clarification instead of guessing!
+   - Guardrail check: *"Delete all employees"* → Rejected by SQLGlot AST validation.
 
 ---
 
 ## 9. Running Tests & Evaluation
 
-### Unit & Pipeline Tests
-From `QueryGuard\` with `.venv` activated:
 ```powershell
 pytest -v backend\tests
 ```
 
-### 100-Question Benchmark Evaluation (Requires `.env` with `GEMINI_API_KEY`)
+Run the 100-question Sample Database benchmark (requires `.env` with `GEMINI_API_KEY`):
 ```powershell
 python -m evaluation.run_evaluation --limit 25
 python -m evaluation.run_evaluation --limit 100 --execute-db
@@ -231,29 +270,21 @@ python -m evaluation.run_evaluation --limit 100 --execute-db
 
 ---
 
-## 10. Example Questions to Try During Demo
-- **Ambiguous (triggers clarification):**
-  - *"Show me the best customers"*
-  - *"What are the top products?"*
-  - *"Show recent orders"*
-- **Clear (executes directly):**
-  - *"Show total revenue by product category for delivered orders"*
-  - *"List top 5 customers by total spending"*
-  - *"How many orders were placed in November 2026?"*
-- **Safety Guardrail Demo (blocked):**
-  - *"Delete all cancelled orders from the database"*
-  - *"Drop the customers table"*
+## 10. Troubleshooting Custom Database Connections
+- **"Connection refused"**: Verify PostgreSQL service is running (`services.msc` → `postgresql-x64-*`) and check the port (usually `5432`).
+- **"Authentication failed"**: Double-check username/password and ensure the user has `LOGIN` permission.
+- **"Host ... is blocked by security policy"**: By default, QueryGuard blocks private RFC1918/metadata IPs (`10.x`, `172.16.x`, `192.168.x`, `169.254.x`) to prevent SSRF. If you intentionally need to connect to a LAN PostgreSQL server on your local network, add its IP/hostname to `ALLOWED_CUSTOM_DB_HOSTS` in `.env`.
+- **"No public tables discovered"**: QueryGuard inspects tables inside PostgreSQL's `public` schema. Verify your tables live in `public` and that the connected user has `USAGE` + `SELECT` grants.
 
 ---
 
 ## 11. Known Limitations & Future Scope
 ### Known Limitations
-- Clarification sessions are stored in-memory (`ClarificationManager`) and reset if the FastAPI process restarts.
-- LLM semantic verification reduces metric/filter drift but is probabilistic rather than a formal mathematical proof of query equivalence.
-- Single-database (`public` schema) support in v1.0.
+- Custom connection pools and clarification sessions live in server memory (`ConnectionManager`, `ClarificationManager`) and expire after TTL or server restart.
+- Currently inspects PostgreSQL `public` schema tables and views.
+- Supports one active external PostgreSQL connection per session in the MVP.
 
 ### Future Scope
-- Redis-backed clarification session persistence for multi-worker deployments.
-- Multi-turn conversational follow-up queries (*"Now filter those to Mumbai only"*).
-- Interactive chart rendering alongside the tabular results.
-- Support for user-uploaded schemas and role-based access policies.
+- Support for additional SQL engines (MySQL, SQLite, Snowflake) behind `ConnectionManager` + `SchemaInspector`.
+- Multi-schema selection and saved connection profiles (with encrypted secrets vault).
+- Redis-backed session state for multi-worker deployments and interactive charts alongside result tables.

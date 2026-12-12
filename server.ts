@@ -8,9 +8,50 @@ import {
   handleQueryRequest,
   isGeminiReady,
 } from './server/pipeline.ts';
-import { checkPreviewDbReady, SCHEMA_METADATA } from './server/previewDb.ts';
+import {
+  checkPreviewDbReady,
+  connectCustomDatabase,
+  DatabaseConnectionRequest,
+  disconnectCustomDatabase,
+  getActiveSchema,
+  getDatabaseStatus,
+  testCustomConnection,
+} from './server/previewDb.ts';
 
 const PORT = 3000;
+
+function extractSessionId(req: express.Request): string | null {
+  const fromQuery = typeof req.query?.session_id === 'string' ? req.query.session_id : null;
+  const fromBody = typeof req.body?.session_id === 'string' ? req.body.session_id : null;
+  const fromHeader = typeof req.headers['x-session-id'] === 'string' ? req.headers['x-session-id'] : null;
+  return (fromBody || fromQuery || fromHeader || '').trim() || null;
+}
+
+function parseConnectionRequest(body: Record<string, unknown>): DatabaseConnectionRequest {
+  const host = typeof body?.host === 'string' ? body.host.trim() : '';
+  const database_name = typeof body?.database_name === 'string' ? body.database_name.trim() : '';
+  const username = typeof body?.username === 'string' ? body.username.trim() : '';
+  const password = typeof body?.password === 'string' ? body.password : '';
+  const port = Number(body?.port ?? 5432);
+
+  if (!host || !database_name || !username) {
+    throw new Error('Host, database_name, and username are required.');
+  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('Port must be an integer between 1 and 65535.');
+  }
+
+  return {
+    session_id: typeof body?.session_id === 'string' ? body.session_id.trim() || null : null,
+    connection_name: typeof body?.connection_name === 'string' ? body.connection_name.trim() || null : null,
+    db_type: 'postgresql',
+    host,
+    port,
+    database_name,
+    username,
+    password,
+  };
+}
 
 async function startServer() {
   const app = express();
@@ -28,8 +69,45 @@ async function startServer() {
     });
   });
 
-  app.get('/schema', (_req, res) => {
-    res.json(SCHEMA_METADATA);
+  app.get('/schema', (req, res) => {
+    res.json(getActiveSchema(extractSessionId(req)));
+  });
+
+  app.post('/api/database/test-connection', async (req, res) => {
+    try {
+      const payload = parseConnectionRequest(req.body ?? {});
+      const result = await testCustomConnection(payload);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ detail: err instanceof Error ? err.message : 'Connection test failed.' });
+    }
+  });
+
+  app.post('/api/database/connect', async (req, res) => {
+    try {
+      const payload = parseConnectionRequest(req.body ?? {});
+      const result = await connectCustomDatabase(payload);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ detail: err instanceof Error ? err.message : 'Failed to connect to PostgreSQL.' });
+    }
+  });
+
+  app.post('/api/database/disconnect', async (req, res) => {
+    try {
+      const result = await disconnectCustomDatabase(extractSessionId(req));
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ detail: err instanceof Error ? err.message : 'Failed to disconnect.' });
+    }
+  });
+
+  app.get('/api/database/schema', (req, res) => {
+    res.json(getActiveSchema(extractSessionId(req)));
+  });
+
+  app.get('/api/database/status', (req, res) => {
+    res.json(getDatabaseStatus(extractSessionId(req)));
   });
 
   app.post('/query', async (req, res) => {
@@ -40,7 +118,7 @@ async function startServer() {
     }
 
     try {
-      const result = await handleQueryRequest(rawQuestion, req.body?.session_id ?? null);
+      const result = await handleQueryRequest(rawQuestion, extractSessionId(req));
       res.json(result);
     } catch (err) {
       res.status(500).json({ detail: err instanceof Error ? err.message : 'Unexpected server error.' });
@@ -78,7 +156,7 @@ async function startServer() {
     }
 
     try {
-      const result = await handleGuardedExecuteRequest(sql, clarifiedIntent);
+      const result = await handleGuardedExecuteRequest(sql, clarifiedIntent, extractSessionId(req));
       res.json(result);
     } catch (err) {
       res.status(500).json({ detail: err instanceof Error ? err.message : 'Execution failed.' });

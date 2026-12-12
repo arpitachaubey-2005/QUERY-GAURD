@@ -50,6 +50,18 @@ class Settings(BaseSettings):
         default=1800, alias="CLARIFICATION_TTL_SECONDS", ge=60, le=86400
     )
 
+    # Stage 2: Custom PostgreSQL Connection Security Controls
+    allow_local_custom_db: bool = Field(default=True, alias="ALLOW_LOCAL_CUSTOM_DB")
+    block_private_network_custom_db: bool = Field(default=True, alias="BLOCK_PRIVATE_NETWORK_CUSTOM_DB")
+    allowed_custom_db_hosts_raw: str = Field(default="", alias="ALLOWED_CUSTOM_DB_HOSTS")
+    custom_db_ttl_seconds: int = Field(
+        default=3600, alias="CUSTOM_DB_TTL_SECONDS", ge=300, le=86400
+    )
+
+    @property
+    def allowed_custom_db_hosts(self) -> List[str]:
+        return [h.strip().lower() for h in self.allowed_custom_db_hosts_raw.split(",") if h.strip()]
+
     @property
     def allowed_origins(self) -> List[str]:
         origins = [item.strip() for item in self.allowed_origins_raw.split(",") if item.strip()]

@@ -5,6 +5,7 @@ import {
   executeReadOnlySql,
   getSchemaDict,
   getSchemaPromptText,
+  hasCustomConnection,
 } from './previewDb.ts';
 
 const { Parser } = pkg;
@@ -46,6 +47,7 @@ interface ClarificationSession {
   original_question: string;
   intent: IntentAnalysis;
   ambiguity: AmbiguityResult;
+  db_mode: 'sample' | 'custom';
   created_at_ms: number;
 }
 
@@ -117,27 +119,50 @@ function purgeExpiredSessions() {
   }
 }
 
-function heuristicAnalyze(question: string): IntentAnalysis {
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function heuristicAnalyze(question: string, schemaDict: Record<string, string[]>): IntentAnalysis {
   const q = question.toLowerCase();
   const entities: string[] = [];
-  const entityMap: [string, string][] = [
-    ['customer', 'customers'],
-    ['client', 'customers'],
-    ['product', 'products'],
-    ['category', 'products'],
-    ['order', 'orders'],
-    ['sale', 'orders'],
-    ['revenue', 'orders'],
-  ];
-  for (const [kw, table] of entityMap) {
-    if (q.includes(kw) && !entities.includes(table)) entities.push(table);
+  const activeTables = Object.keys(schemaDict);
+  const activeSet = new Set(activeTables.map((t) => t.toLowerCase()));
+
+  for (const table of activeTables) {
+    const tLower = table.toLowerCase();
+    const singular = tLower.endsWith('ies') ? `${tLower.slice(0, -3)}y` : tLower.replace(/s$/, '');
+    const rx = new RegExp(`\\b(?:${escapeRegExp(tLower)}|${escapeRegExp(singular)})\\b`, 'i');
+    if (rx.test(q) && !entities.includes(table)) {
+      entities.push(table);
+    }
+  }
+
+  if (activeSet.has('customers') && activeSet.has('orders') && activeSet.has('products')) {
+    const entityMap: [string, string][] = [
+      ['customer', 'customers'],
+      ['client', 'customers'],
+      ['product', 'products'],
+      ['category', 'products'],
+      ['order', 'orders'],
+      ['sale', 'orders'],
+      ['revenue', 'orders'],
+    ];
+    for (const [kw, table] of entityMap) {
+      if (q.includes(kw) && !entities.includes(table)) entities.push(table);
+    }
   }
 
   const metrics: string[] = [];
-  if (/(revenue|spending|spend|sales|amount|value)/.test(q)) metrics.push('monetary_total');
-  if (/(count|how many|number of|most orders)/.test(q)) metrics.push('count');
+  if (/(revenue|spending|spend|sales|amount|value|salary|salaries|wage|pay|budget|income|profit|price|cost|earning)/.test(q)) {
+    metrics.push('monetary_or_numeric_measure');
+  }
+  if (/(count|how many|number of|most orders|headcount)/.test(q)) metrics.push('count');
   if (/(average|avg|mean)/.test(q)) metrics.push('average');
   if (/(quantity|units|units sold)/.test(q)) metrics.push('quantity');
+  if (/\b(?:more than|greater than|less than|above|below|over|under|at least|between)\s+\d+/.test(q)) {
+    metrics.push('numeric_threshold_filter');
+  }
 
   const topMatch = q.match(/\b(?:top|first|last)\s+(\d+)\b/);
   const limit = topMatch ? Number.parseInt(topMatch[1], 10) : null;
@@ -157,7 +182,7 @@ function heuristicAnalyze(question: string): IntentAnalysis {
 
   return {
     original_question: question,
-    requested_entities: entities.length ? entities : ['orders'],
+    requested_entities: entities.length ? entities : activeTables.slice(0, 1),
     metrics,
     filters: [],
     sorting: /(top|best|highest|most|recent|latest)/.test(q) ? 'descending' : null,
@@ -168,7 +193,7 @@ function heuristicAnalyze(question: string): IntentAnalysis {
   };
 }
 
-function hasExplicitMetric(q: string): boolean {
+function hasExplicitMetric(q: string, allColumns: string[]): boolean {
   const markers = [
     'by revenue',
     'by spending',
@@ -187,96 +212,120 @@ function hasExplicitMetric(q: string): boolean {
     'line_total',
     'highest price',
     'lowest price',
+    'by salary',
+    'highest salary',
+    'by headcount',
+    'earning more',
+    'salary above',
     'stock',
   ];
-  return markers.some((m) => q.includes(m));
+  if (markers.some((m) => q.includes(m))) return true;
+  return allColumns.some((col) => {
+    const c = col.toLowerCase();
+    return q.includes(`by ${c}`) || q.includes(`highest ${c}`) || q.includes(`lowest ${c}`);
+  });
 }
 
-function ruleBasedAmbiguityCheck(question: string): AmbiguityResult | null {
+function ruleBasedAmbiguityCheck(question: string, schemaDict: Record<string, string[]>): AmbiguityResult | null {
   const q = question.toLowerCase().trim();
+  const tables = Object.keys(schemaDict);
+  const tableSet = new Set(tables.map((t) => t.toLowerCase()));
+  const allCols = Object.values(schemaDict).flat();
+  const hasEcommerce = tableSet.has('customers') && tableSet.has('products') && tableSet.has('orders');
 
-  if (/\b(best|top|most valuable|loyal|greatest)\s+customers?\b/.test(q) && !hasExplicitMetric(q)) {
-    return {
-      is_ambiguous: true,
-      ambiguity_type: 'metric_undefined',
-      reason: 'The phrase "best / valuable customers" can be measured by revenue, order frequency, or average order value.',
-      clarification_question: 'What do you mean by best customers?',
-      options: [
-        {
-          id: 'cust_spending',
-          label: 'Highest total spending',
-          description: 'Rank customers by sum of their order totals (excluding cancelled orders).',
-        },
-        {
-          id: 'cust_orders',
-          label: 'Most orders placed',
-          description: 'Rank customers by total number of orders placed.',
-        },
-        {
-          id: 'cust_aov',
-          label: 'Highest average order value',
-          description: 'Rank customers by average spending per order.',
-        },
-      ],
-    };
+  if (hasEcommerce) {
+    if (/\b(best|top|most valuable|loyal|greatest)\s+customers?\b/.test(q) && !hasExplicitMetric(q, allCols)) {
+      return {
+        is_ambiguous: true,
+        ambiguity_type: 'metric_undefined',
+        reason: 'The phrase "best / valuable customers" can be measured by revenue, order frequency, or average order value.',
+        clarification_question: 'What do you mean by best customers?',
+        options: [
+          {
+            id: 'cust_spending',
+            label: 'Highest total spending',
+            description: 'Rank customers by sum of their order totals (excluding cancelled orders).',
+          },
+          {
+            id: 'cust_orders',
+            label: 'Most orders placed',
+            description: 'Rank customers by total number of orders placed.',
+          },
+          {
+            id: 'cust_aov',
+            label: 'Highest average order value',
+            description: 'Rank customers by average spending per order.',
+          },
+        ],
+      };
+    }
+
+    if (
+      /\b(top|best|highest[- ]performing|best[- ]selling|popular|most popular)\s+products?\b/.test(q) &&
+      !hasExplicitMetric(q, allCols)
+    ) {
+      return {
+        is_ambiguous: true,
+        ambiguity_type: 'metric_undefined',
+        reason: 'Product performance can mean highest revenue earned, most units sold, or most frequent appearances in orders.',
+        clarification_question: 'How should product performance be measured?',
+        options: [
+          { id: 'prod_revenue', label: 'Highest total revenue', description: 'Rank products by sum of line_total revenue.' },
+          { id: 'prod_units', label: 'Most units sold (quantity)', description: 'Rank products by total quantity sold across orders.' },
+          { id: 'prod_orders', label: 'Most orders containing the product', description: 'Rank products by number of distinct orders.' },
+        ],
+      };
+    }
+
+    if (/\b(top|best|popular|highest[- ]performing)\s+categor(?:y|ies)\b/.test(q) && !hasExplicitMetric(q, allCols)) {
+      return {
+        is_ambiguous: true,
+        ambiguity_type: 'metric_undefined',
+        reason: 'Category ranking depends on whether you care about revenue or unit volume.',
+        clarification_question: 'How should product categories be ranked?',
+        options: [
+          { id: 'cat_revenue', label: 'Highest total revenue', description: 'Sum line_total per product category.' },
+          { id: 'cat_units', label: 'Most units sold', description: 'Sum quantity sold per product category.' },
+          { id: 'cat_orders', label: 'Most orders', description: 'Count distinct orders per product category.' },
+        ],
+      };
+    }
+
+    const hasTimeOrLimit = /\b(\d+|last\s+week|last\s+month|today|yesterday|20\d{2}|january|february|march|april|may|june|july|august|september|october|november|december)\b/.test(q);
+    if (/\b(recent|latest|newest)\s+(orders?|sales|purchases)\b/.test(q) && !hasTimeOrLimit) {
+      return {
+        is_ambiguous: true,
+        ambiguity_type: 'timeframe_undefined',
+        reason: '"Recent orders" does not specify a date window or row limit.',
+        clarification_question: 'Which timeframe or limit defines recent orders?',
+        options: [
+          { id: 'recent_30d', label: 'Orders from the last 30 days', description: 'Filter orders placed within the past 30 days.' },
+          { id: 'recent_7d', label: 'Orders from the last 7 days', description: 'Filter orders placed within the past 7 days.' },
+          { id: 'recent_10', label: 'Most recent 10 orders overall', description: 'Sort all orders newest-first and return the top 10.' },
+        ],
+      };
+    }
   }
 
-  if (
-    /\b(top|best|highest[- ]performing|best[- ]selling|popular|most popular)\s+products?\b/.test(q) &&
-    !hasExplicitMetric(q)
-  ) {
-    return {
-      is_ambiguous: true,
-      ambiguity_type: 'metric_undefined',
-      reason: 'Product performance can mean highest revenue earned, most units sold, or most frequent appearances in orders.',
-      clarification_question: 'How should product performance be measured?',
-      options: [
-        {
-          id: 'prod_revenue',
-          label: 'Highest total revenue',
-          description: 'Rank products by sum of line_total revenue.',
-        },
-        {
-          id: 'prod_units',
-          label: 'Most units sold (quantity)',
-          description: 'Rank products by total quantity sold across orders.',
-        },
-        {
-          id: 'prod_orders',
-          label: 'Most orders containing the product',
-          description: 'Rank products by number of distinct orders.',
-        },
-      ],
-    };
-  }
-
-  if (/\b(top|best|popular|highest[- ]performing)\s+categor(?:y|ies)\b/.test(q) && !hasExplicitMetric(q)) {
-    return {
-      is_ambiguous: true,
-      ambiguity_type: 'metric_undefined',
-      reason: 'Category ranking depends on whether you care about revenue or unit volume.',
-      clarification_question: 'How should product categories be ranked?',
-      options: [
-        { id: 'cat_revenue', label: 'Highest total revenue', description: 'Sum line_total per product category.' },
-        { id: 'cat_units', label: 'Most units sold', description: 'Sum quantity sold per product category.' },
-        { id: 'cat_orders', label: 'Most orders', description: 'Count distinct orders per product category.' },
-      ],
-    };
-  }
-
-  const hasTimeOrLimit = /\b(\d+|last\s+week|last\s+month|today|yesterday|20\d{2}|january|february|march|april|may|june|july|august|september|october|november|december)\b/.test(q);
-  if (/\b(recent|latest|newest)\s+(orders?|sales|purchases)\b/.test(q) && !hasTimeOrLimit) {
-    return {
-      is_ambiguous: true,
-      ambiguity_type: 'timeframe_undefined',
-      reason: '"Recent orders" does not specify a date window or row limit.',
-      clarification_question: 'Which timeframe or limit defines recent orders?',
-      options: [
-        { id: 'recent_30d', label: 'Orders from the last 30 days', description: 'Filter orders placed within the past 30 days.' },
-        { id: 'recent_7d', label: 'Orders from the last 7 days', description: 'Filter orders placed within the past 7 days.' },
-        { id: 'recent_10', label: 'Most recent 10 orders overall', description: 'Sort all orders newest-first and return the top 10.' },
-      ],
-    };
+  if (!hasExplicitMetric(q, allCols)) {
+    for (const table of tables) {
+      const tLower = table.toLowerCase();
+      const singular = tLower.endsWith('ies') ? `${tLower.slice(0, -3)}y` : tLower.replace(/s$/, '');
+      const rx = new RegExp(`\\b(best|top|highest[- ]performing|most valuable|popular)\\s+(?:\\d+\\s+)?(?:${escapeRegExp(tLower)}|${escapeRegExp(singular)})\\b`, 'i');
+      if (rx.test(q)) {
+        return {
+          is_ambiguous: true,
+          ambiguity_type: 'metric_undefined',
+          reason: `The ranking criterion for "${table}" is not specified.`,
+          clarification_question: `How should ${table} be ranked?`,
+          options: [
+            { id: 'custom_numeric_desc', label: 'By highest numeric value / amount', description: `Rank ${table} by the primary numeric column in descending order.` },
+            { id: 'custom_count_desc', label: 'By highest related record count', description: `Rank ${table} by number of linked records.` },
+            { id: 'custom_recent', label: 'Most recent entries', description: `Sort ${table} by most recent date or ID.` },
+          ],
+        };
+      }
+    }
   }
 
   return null;
@@ -285,9 +334,10 @@ function ruleBasedAmbiguityCheck(question: string): AmbiguityResult | null {
 async function detectAmbiguity(
   question: string,
   intent: IntentAnalysis,
-  schemaPrompt: string
+  schemaPrompt: string,
+  schemaDict: Record<string, string[]>
 ): Promise<AmbiguityResult> {
-  const ruleHit = ruleBasedAmbiguityCheck(question);
+  const ruleHit = ruleBasedAmbiguityCheck(question, schemaDict);
   if (ruleHit) return ruleHit;
 
   if (intent.metrics.length > 0 && intent.missing_information.length === 0) {
@@ -305,7 +355,7 @@ async function detectAmbiguity(
       contents: `${schemaPrompt}\n\nUser Question: ${question}\nIntent: ${JSON.stringify(intent)}`,
       config: {
         systemInstruction:
-          'You are QueryGuard Ambiguity Detector. Do NOT flag clear queries (like "List customers in Mumbai", "Total revenue by category", "Top 5 products by units sold"). Only flag genuinely underspecified metrics or timeframes.',
+          'You are QueryGuard Ambiguity Detector. Do NOT flag clear queries (like "List customers in Mumbai", "Show employees earning more than 50000", "Total revenue by category"). Only flag genuinely underspecified metrics or timeframes based on the provided schema.',
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
@@ -370,7 +420,7 @@ async function generateSqlWithGemini(
     contents: parts.join('\n'),
     config: {
       systemInstruction:
-        'You are QueryGuard PostgreSQL SQL Generator. Generate ONE safe, read-only PostgreSQL SELECT query (no DDL/DML, no markdown fences, no trailing semicolon). Exclude cancelled orders when calculating spending or revenue unless requested. Use exact schema table and column names and include clear aliases and sensible ORDER BY + LIMIT <= 200.',
+        "You are QueryGuard PostgreSQL SQL Generator. Generate ONE safe, read-only PostgreSQL SELECT query (no DDL/DML, no markdown fences, no trailing semicolon) using ONLY the tables and columns present in the provided schema. Only exclude status <> 'cancelled' if an order status column exists in the provided schema. Include clear aliases and sensible ORDER BY + LIMIT <= 200.",
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.OBJECT,
@@ -394,17 +444,22 @@ async function generateSqlWithGemini(
   return {
     sql: rawSql,
     interpretation: String(parsed.interpretation || clarifiedQuestion),
-    explanation: String(parsed.explanation || 'Executes a read-only SELECT query against the database.'),
+    explanation: String(parsed.explanation || 'Executes a read-only SELECT query against the active PostgreSQL schema.'),
   };
 }
 
-export function validateSqlAst(sql: string): SQLValidationResult {
+export function validateSqlAst(sql: string, sessionId?: string | null): SQLValidationResult {
   const errors: string[] = [];
   if (!sql || !sql.trim()) {
     return { is_valid: false, status: 'REJECTED', sanitized_sql: null, errors: ['SQL query is empty.'], referenced_tables: [] };
   }
 
-  const schemaDict = getSchemaDict();
+  const rawDict = getSchemaDict(sessionId);
+  const schemaDict: Record<string, string[]> = {};
+  for (const [tbl, cols] of Object.entries(rawDict)) {
+    schemaDict[tbl.toLowerCase()] = cols.map((c) => c.toLowerCase());
+  }
+
   const blockedFunctions = /\b(pg_sleep|pg_read_file|pg_ls_dir|pg_terminate_backend|dblink|lo_import|lo_export)\b/i;
   if (blockedFunctions.test(sql)) {
     return {
@@ -483,7 +538,7 @@ export function validateSqlAst(sql: string): SQLValidationResult {
     if (!cleanTable || cteNames.has(cleanTable)) continue;
 
     if (!schemaDict[cleanTable]) {
-      errors.push(`Unknown table '${cleanTable}' does not exist in the database schema.`);
+      errors.push(`Unknown table '${cleanTable}' does not exist in the active database schema.`);
     } else if (!referencedTables.includes(cleanTable)) {
       referencedTables.push(cleanTable);
     }
@@ -509,8 +564,7 @@ export function validateSqlAst(sql: string): SQLValidationResult {
           errors.push(`Column '${cleanCol}' does not exist on table '${cleanTbl}'.`);
         }
       } else if (!allAllowedCols.has(cleanCol)) {
-        // Check if it is an alias defined in the SELECT query
-        const aliasRegex = new RegExp(`\\bAS\\s+${cleanCol}\\b`, 'i');
+        const aliasRegex = new RegExp(`\\bAS\\s+${escapeRegExp(cleanCol)}\\b`, 'i');
         if (!aliasRegex.test(sql)) {
           errors.push(`Column '${cleanCol}' does not exist in referenced tables.`);
         }
@@ -607,7 +661,7 @@ export async function verifyIntentMatch(
       contents: `${schemaPrompt}\n\nClarified Intent: ${clarifiedQuestion}\nSQL:\n${sql}`,
       config: {
         systemInstruction:
-          'You are QueryGuard Intent Verifier. Verify whether the PostgreSQL SELECT query matches the clarified user intent (metrics, sorting, filters, limits). Return JSON { is_match, reason }.',
+          'You are QueryGuard Intent Verifier. Verify whether the PostgreSQL SELECT query matches the clarified user intent (metrics, sorting, filters, limits) against the provided schema. Return JSON { is_match, reason }.',
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
@@ -637,7 +691,7 @@ async function runSqlPipeline(
   intent: IntentAnalysis | null,
   sessionId: string | null
 ): Promise<FormattedQueryResponse> {
-  const schemaPrompt = getSchemaPromptText();
+  const schemaPrompt = getSchemaPromptText(sessionId);
   let regenerated = false;
   let feedback: string | undefined;
   let generation: { sql: string; interpretation: string; explanation: string } | null = null;
@@ -674,7 +728,7 @@ async function runSqlPipeline(
       };
     }
 
-    validation = validateSqlAst(generation.sql);
+    validation = validateSqlAst(generation.sql, sessionId);
     if (!validation.is_valid || !validation.sanitized_sql) {
       return {
         status: 'rejected',
@@ -737,7 +791,7 @@ async function runSqlPipeline(
   }
 
   try {
-    const execResult = executeReadOnlySql(validation!.sanitized_sql!, MAX_RESULT_ROWS);
+    const execResult = await executeReadOnlySql(validation!.sanitized_sql!, MAX_RESULT_ROWS, sessionId);
     return {
       status: 'success',
       session_id: sessionId,
@@ -792,9 +846,11 @@ async function runSqlPipeline(
 
 export async function handleQueryRequest(question: string, sessionId?: string | null): Promise<FormattedQueryResponse> {
   purgeExpiredSessions();
-  const intent = heuristicAnalyze(question);
-  const schemaPrompt = getSchemaPromptText();
-  const ambiguity = await detectAmbiguity(question, intent, schemaPrompt);
+  const schemaDict = getSchemaDict(sessionId);
+  const schemaPrompt = getSchemaPromptText(sessionId);
+  const intent = heuristicAnalyze(question, schemaDict);
+  const ambiguity = await detectAmbiguity(question, intent, schemaPrompt, schemaDict);
+  const dbMode: 'sample' | 'custom' = hasCustomConnection(sessionId) ? 'custom' : 'sample';
 
   if (ambiguity.is_ambiguous) {
     const sid = sessionId || crypto.randomUUID();
@@ -805,6 +861,7 @@ export async function handleQueryRequest(question: string, sessionId?: string | 
       original_question: question,
       intent,
       ambiguity,
+      db_mode: dbMode,
       created_at_ms: Date.now(),
     });
 
@@ -850,6 +907,10 @@ export async function handleClarifyRequest(payload: {
     throw new Error('Clarification session was not found or has expired. Please submit your question again.');
   }
 
+  if (session.db_mode === 'custom' && !hasCustomConnection(session.session_id)) {
+    throw new Error('Your custom database connection is no longer active. Please reconnect and submit your question again.');
+  }
+
   let chosen = payload.custom_clarification?.trim() || '';
   if (!chosen && payload.selected_option_id) {
     const found = session.ambiguity.options.find((o) => o.id === payload.selected_option_id);
@@ -868,12 +929,16 @@ export async function handleClarifyRequest(payload: {
   return runSqlPipeline(session.original_question, merged, session.intent, session.session_id);
 }
 
-export async function handleGuardedExecuteRequest(sql: string, clarifiedIntent: string): Promise<FormattedQueryResponse> {
-  const validation = validateSqlAst(sql);
+export async function handleGuardedExecuteRequest(
+  sql: string,
+  clarifiedIntent: string,
+  sessionId?: string | null
+): Promise<FormattedQueryResponse> {
+  const validation = validateSqlAst(sql, sessionId);
   if (!validation.is_valid || !validation.sanitized_sql) {
     return {
       status: 'rejected',
-      session_id: null,
+      session_id: sessionId ?? null,
       original_question: clarifiedIntent,
       clarified_question: clarifiedIntent,
       clarification_id: null,
@@ -897,11 +962,15 @@ export async function handleGuardedExecuteRequest(sql: string, clarifiedIntent: 
     };
   }
 
-  const verification = await verifyIntentMatch(clarifiedIntent, validation.sanitized_sql, getSchemaPromptText());
+  const verification = await verifyIntentMatch(
+    clarifiedIntent,
+    validation.sanitized_sql,
+    getSchemaPromptText(sessionId)
+  );
   if (!verification.is_match) {
     return {
       status: 'rejected',
-      session_id: null,
+      session_id: sessionId ?? null,
       original_question: clarifiedIntent,
       clarified_question: clarifiedIntent,
       clarification_id: null,
@@ -925,10 +994,10 @@ export async function handleGuardedExecuteRequest(sql: string, clarifiedIntent: 
     };
   }
 
-  const execResult = executeReadOnlySql(validation.sanitized_sql, MAX_RESULT_ROWS);
+  const execResult = await executeReadOnlySql(validation.sanitized_sql, MAX_RESULT_ROWS, sessionId);
   return {
     status: 'success',
-    session_id: null,
+    session_id: sessionId ?? null,
     original_question: clarifiedIntent,
     clarified_question: clarifiedIntent,
     clarification_id: null,

@@ -38,10 +38,12 @@ class ClarificationManager:
         intent: IntentAnalysis,
         ambiguity: AmbiguityResult,
         session_id: Optional[str] = None,
+        db_mode: str = "sample",
     ) -> ClarificationSession:
         self._purge_expired()
         sid = session_id or str(uuid.uuid4())
         cid = f"clr_{uuid.uuid4().hex[:12]}"
+        normalized_mode = "custom" if db_mode == "custom" else "sample"
         session = ClarificationSession(
             session_id=sid,
             clarification_id=cid,
@@ -49,6 +51,7 @@ class ClarificationManager:
             intent=intent,
             ambiguity=ambiguity,
             created_at_ts=time.time(),
+            db_mode=normalized_mode,
         )
         self._sessions[sid] = session
         return session

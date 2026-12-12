@@ -6,7 +6,7 @@
   <title>QueryGuard — Ambiguity-Aware &amp; Self-Verifying Text-to-SQL</title>
   <meta
     name="description"
-    content="Ask questions about your PostgreSQL e-commerce database in plain English with ambiguity detection, SQLGlot validation, and intent verification."
+    content="Ask questions about your PostgreSQL database in plain English with ambiguity detection, SQLGlot validation, and intent verification."
   />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -23,6 +23,7 @@
       <a href="#" class="brand-wordmark" id="brandHome">QueryGuard</a>
 
       <nav class="top-nav" aria-label="Primary Navigation">
+        <a href="#db-mode-section" class="nav-link" id="navSwitchDb">Database</a>
         <a href="#query-workspace" class="nav-link">Workspace</a>
         <a href="#sql-panel" class="nav-link">SQL &amp; Guardrails</a>
         <a href="#results-panel" class="nav-link">Results</a>
@@ -30,6 +31,7 @@
       </nav>
 
       <div class="top-actions">
+        <button type="button" id="switchDbHeaderBtn" class="btn-ghost">Switch Database</button>
         <button type="button" id="resetSessionBtn" class="btn-secondary">New Query</button>
       </div>
     </header>
@@ -39,7 +41,10 @@
       <!-- Left Sidebar: Live Database Schema Explorer -->
       <aside id="schema-sidebar" class="schema-sidebar" aria-label="Database Schema">
         <div class="sidebar-header">
-          <h2 class="sidebar-title">Database Schema</h2>
+          <div>
+            <h2 class="sidebar-title">Database Schema</h2>
+            <span id="dbModeBadge" class="sidebar-mode-tag">Sample Mode</span>
+          </div>
           <span id="dbNameLabel" class="meta-text">queryguard_db</span>
         </div>
 
@@ -52,15 +57,227 @@
           <div class="skeleton-block"></div>
           <div class="skeleton-block"></div>
         </div>
+
+        <div id="relationshipsSection" class="relationships-section hidden">
+          <h3 class="relationships-title">Relationships</h3>
+          <ul id="relationshipsList" class="relationships-list"></ul>
+        </div>
       </aside>
 
       <!-- Primary Content Viewport -->
       <main id="query-workspace" class="main-content">
+        <!-- Active Database Status Banner -->
+        <section id="activeDbBanner" class="panel db-status-banner">
+          <div class="db-banner-left">
+            <div class="status-header compact-header">
+              <span id="activeModePill" class="status-label status-success">Sample Database</span>
+              <span id="activeDbTitle" class="db-banner-title">Sample E-Commerce Database (queryguard_db)</span>
+            </div>
+            <p id="activeDbSubtitle" class="meta-text">
+              Preloaded e-commerce database · Read-only PostgreSQL execution active
+            </p>
+          </div>
+          <div class="db-banner-actions">
+            <button type="button" id="openDbSelectorBtn" class="btn-secondary">Change Database</button>
+            <button type="button" id="disconnectDbBtn" class="btn-danger-outline hidden">
+              Disconnect Database
+            </button>
+          </div>
+        </section>
+
+        <!-- Account Privilege Security Notice (shown if custom DB user has write permissions) -->
+        <section id="dbPrivilegeWarning" class="panel warning-panel hidden" role="status">
+          <div class="status-header">
+            <span class="status-label status-warning">Security Recommendation</span>
+            <span class="meta-text">Read-Only User Best Practice</span>
+          </div>
+          <p id="dbPrivilegeWarningText" class="warning-message"></p>
+        </section>
+
+        <!-- Stage 2: Database Selection & Connection Screen -->
+        <section id="db-mode-section" class="panel db-selector-panel">
+          <div class="panel-top-row">
+            <div>
+              <p class="eyebrow-text">Step 1 · Choose Data Source</p>
+              <h2 class="section-title large-title">Select how you want to use QueryGuard</h2>
+              <p class="meta-text">
+                Both modes share the same ambiguity detection, SQLGlot validation, intent verification, and read-only safety pipeline.
+              </p>
+            </div>
+            <button type="button" id="closeDbSelectorBtn" class="btn-ghost hidden">
+              Hide Setup
+            </button>
+          </div>
+
+          <div class="db-options-grid">
+            <!-- Option A: Sample Database -->
+            <article class="db-option-card" id="sampleOptionCard">
+              <div class="db-card-body">
+                <span class="status-label status-success">Ready Immediately</span>
+                <h3 class="db-card-title">Try Sample Database</h3>
+                <p class="db-card-desc">
+                  Explore QueryGuard using our preloaded e-commerce database.
+                </p>
+                <p class="meta-text">Includes customers, products, orders, and order_items tables.</p>
+              </div>
+              <button type="button" id="useSampleDbBtn" class="btn-secondary full-width-btn">
+                Use Sample Database
+              </button>
+            </article>
+
+            <!-- Option B: Connect Your Own Database -->
+            <article class="db-option-card" id="customOptionCard">
+              <div class="db-card-body">
+                <span class="status-label status-info">PostgreSQL</span>
+                <h3 class="db-card-title">Connect Your Own Database</h3>
+                <p class="db-card-desc">
+                  Connect your PostgreSQL database and ask questions about your own data using natural language.
+                </p>
+                <p class="meta-text">Automatic schema discovery, PK/FK mapping, and read-only execution.</p>
+              </div>
+              <button type="button" id="showConnectFormBtn" class="btn-primary full-width-btn">
+                Connect Database
+              </button>
+            </article>
+          </div>
+
+          <!-- PostgreSQL Connection Form -->
+          <div id="customConnectWrapper" class="connect-form-wrapper hidden">
+            <div class="connect-form-header">
+              <div>
+                <h3 class="section-title">Connect to PostgreSQL</h3>
+                <p class="meta-text">
+                  Credentials stay in server memory for your active session only and are never saved in your browser.
+                </p>
+              </div>
+              <button type="button" id="cancelConnectFormBtn" class="btn-ghost">Back to Options</button>
+            </div>
+
+            <form id="dbConnectForm" class="connect-form" novalidate>
+              <div class="form-grid">
+                <div class="form-field">
+                  <label for="connNameInput" class="field-label">Connection name (optional)</label>
+                  <input
+                    type="text"
+                    id="connNameInput"
+                    class="field-input"
+                    maxlength="80"
+                    placeholder="e.g., Company HR Database"
+                    autocomplete="off"
+                  />
+                </div>
+
+                <div class="form-field">
+                  <label for="dbTypeSelect" class="field-label">Database type</label>
+                  <select id="dbTypeSelect" class="field-input" aria-label="Database type">
+                    <option value="postgresql" selected>PostgreSQL</option>
+                  </select>
+                </div>
+
+                <div class="form-field">
+                  <label for="dbHostInput" class="field-label">Host *</label>
+                  <input
+                    type="text"
+                    id="dbHostInput"
+                    class="field-input"
+                    value="localhost"
+                    maxlength="255"
+                    placeholder="localhost or db.example.com"
+                    autocomplete="off"
+                    required
+                  />
+                </div>
+
+                <div class="form-field">
+                  <label for="dbPortInput" class="field-label">Port *</label>
+                  <input
+                    type="number"
+                    id="dbPortInput"
+                    class="field-input tabular"
+                    value="5432"
+                    min="1"
+                    max="65535"
+                    required
+                  />
+                </div>
+
+                <div class="form-field">
+                  <label for="dbNameInput" class="field-label">Database name *</label>
+                  <input
+                    type="text"
+                    id="dbNameInput"
+                    class="field-input"
+                    maxlength="128"
+                    placeholder="e.g., company_hr"
+                    autocomplete="off"
+                    required
+                  />
+                </div>
+
+                <div class="form-field">
+                  <label for="dbUserInput" class="field-label">Username *</label>
+                  <input
+                    type="text"
+                    id="dbUserInput"
+                    class="field-input"
+                    maxlength="128"
+                    placeholder="e.g., queryguard_ro"
+                    autocomplete="username"
+                    required
+                  />
+                </div>
+
+                <div class="form-field form-field-full">
+                  <label for="dbPasswordInput" class="field-label">Password *</label>
+                  <div class="password-input-row">
+                    <input
+                      type="password"
+                      id="dbPasswordInput"
+                      class="field-input"
+                      maxlength="256"
+                      placeholder="Enter PostgreSQL password"
+                      autocomplete="current-password"
+                    />
+                    <button
+                      type="button"
+                      id="togglePasswordBtn"
+                      class="btn-secondary"
+                      aria-label="Show password"
+                    >
+                      Show
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Connection Feedback Message -->
+              <div id="connectFeedbackBox" class="connect-feedback hidden" aria-live="polite"></div>
+
+              <div class="connect-form-actions">
+                <button type="button" id="testConnectionBtn" class="btn-secondary">
+                  Test Connection
+                </button>
+                <button type="submit" id="connectDatabaseBtn" class="btn-primary">
+                  Connect Database
+                </button>
+              </div>
+            </form>
+
+            <details class="readonly-guide">
+              <summary>Recommended: Create a dedicated read-only PostgreSQL user</summary>
+              <pre class="sql-code-block compact-sql"><code>CREATE ROLE queryguard_ro WITH LOGIN PASSWORD 'strong_readonly_password';
+GRANT CONNECT ON DATABASE your_database TO queryguard_ro;
+GRANT USAGE ON SCHEMA public TO queryguard_ro;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO queryguard_ro;</code></pre>
+            </details>
+          </div>
+        </section>
+
         <!-- Hero & Question Input -->
         <section class="panel input-panel">
           <div class="panel-heading">
             <p class="eyebrow-text">Natural Language to PostgreSQL · Read-Only Guarded</p>
-            <h1 class="page-title">Ask questions about your sales data in plain English</h1>
+            <h1 id="workspaceHeading" class="page-title">Ask questions about your sales data in plain English</h1>
             <p class="page-subtitle">
               QueryGuard detects ambiguous wording before writing SQL, validates queries with SQLGlot,
               and verifies alignment with your clarified intent.
@@ -93,31 +310,7 @@
           <!-- Example Question Suggestions -->
           <div class="examples-block">
             <span class="examples-label">Try an example:</span>
-            <div class="examples-list" id="exampleButtons">
-              <button type="button" class="example-btn" data-question="Show me the best customers">
-                Show me the best customers
-              </button>
-              <button type="button" class="example-btn" data-question="What are the top products?">
-                What are the top products?
-              </button>
-              <button type="button" class="example-btn" data-question="Show recent orders">
-                Show recent orders
-              </button>
-              <button
-                type="button"
-                class="example-btn"
-                data-question="Show total revenue by product category for delivered orders"
-              >
-                Revenue by category (delivered)
-              </button>
-              <button
-                type="button"
-                class="example-btn"
-                data-question="List top 5 customers by total spending"
-              >
-                Top 5 customers by spending
-              </button>
-            </div>
+            <div class="examples-list" id="exampleButtons"></div>
           </div>
         </section>
 
@@ -231,8 +424,8 @@
           <div id="emptyResultsState" class="empty-state">
             <p class="empty-title">No query executed yet</p>
             <p class="empty-subtitle">
-              Enter an English question above or select one of the examples to see ambiguity handling,
-              SQLGlot validation, and PostgreSQL results.
+              Choose Sample Database or connect your own PostgreSQL database, then enter an English question
+              to see ambiguity handling, SQLGlot validation, and PostgreSQL results.
             </p>
           </div>
 
