@@ -1,0 +1,236 @@
+"""Ambiguity detection module identifying underspecified natural-language queries."""
+
+import re
+from typing import List, Optional
+
+from backend.config import get_settings
+from backend.models.schemas import AmbiguityResult, ClarificationOption, IntentAnalysis
+from backend.services.llm_provider import LLMProvider, LLMServiceError, get_default_llm_provider
+
+
+AMBIGUITY_SYSTEM_INSTRUCTION = """
+You are the Ambiguity Detector for QueryGuard.
+Decide whether the user's database question is genuinely ambiguous and requires clarification
+BEFORE generating SQL.
+
+Rules:
+1. Do NOT flag clear, specific questions as ambiguous (e.g., "List all customers in Mumbai",
+   "Show total revenue by category", "Top 5 products by units sold", "Orders placed in 2026").
+2. Flag questions as ambiguous ONLY when a key ranking metric, threshold, or timeframe is missing
+   (e.g., "best customers", "top products", "highest-performing products", "recent orders",
+   "most valuable customers", "popular categories").
+3. Return ONLY valid JSON with:
+   - is_ambiguous: boolean
+   - ambiguity_type: string ("metric_undefined" | "timeframe_undefined" | "scope_unclear" | "none")
+   - reason: short 1-sentence explanation
+   - clarification_question: focused question string or null
+   - options: list of 3 objects with {"id": "opt_1", "label": "...", "description": "..."}
+""".strip()
+
+
+class AmbiguityDetector:
+    """Detects ambiguous expressions without over-clarifying well-specified questions."""
+
+    def __init__(self, llm_provider: Optional[LLMProvider] = None) -> None:
+        self._llm = llm_provider
+
+    def _get_llm(self) -> Optional[LLMProvider]:
+        if self._llm is not None:
+            return self._llm
+        if get_settings().is_gemini_configured:
+            return get_default_llm_provider()
+        return None
+
+    @staticmethod
+    def _has_explicit_metric(q: str) -> bool:
+        explicit_markers = (
+            "by revenue",
+            "by spending",
+            "by total spending",
+            "by spend",
+            "by sales",
+            "by order count",
+            "by number of orders",
+            "most orders",
+            "by quantity",
+            "units sold",
+            "by units",
+            "average order value",
+            "avg order",
+            "total_amount",
+            "line_total",
+            "highest price",
+            "lowest price",
+            "stock",
+        )
+        return any(marker in q for marker in explicit_markers)
+
+    def _rule_based_check(self, question: str) -> Optional[AmbiguityResult]:
+        q = question.lower().strip()
+
+        # 1. Ambiguous customer ranking
+        if re.search(r"\b(best|top|most valuable|loyal|greatest)\s+customers?\b", q) and not self._has_explicit_metric(q):
+            return AmbiguityResult(
+                is_ambiguous=True,
+                ambiguity_type="metric_undefined",
+                reason='The phrase "best / valuable customers" can be measured by revenue, order frequency, or average basket size.',
+                clarification_question="What do you mean by best customers?",
+                options=[
+                    ClarificationOption(
+                        id="cust_spending",
+                        label="Highest total spending",
+                        description="Rank customers by sum of their order totals (excluding cancelled orders).",
+                    ),
+                    ClarificationOption(
+                        id="cust_orders",
+                        label="Most orders placed",
+                        description="Rank customers by total number of orders placed.",
+                    ),
+                    ClarificationOption(
+                        id="cust_aov",
+                        label="Highest average order value",
+                        description="Rank customers by average spending per order.",
+                    ),
+                ],
+            )
+
+        # 2. Ambiguous product ranking
+        if re.search(
+            r"\b(top|best|highest[- ]performing|best[- ]selling|popular|most popular)\s+products?\b",
+            q,
+        ) and not self._has_explicit_metric(q):
+            return AmbiguityResult(
+                is_ambiguous=True,
+                ambiguity_type="metric_undefined",
+                reason='Product performance can mean highest revenue earned, most units sold, or most frequent appearances in orders.',
+                clarification_question="How should product performance be measured?",
+                options=[
+                    ClarificationOption(
+                        id="prod_revenue",
+                        label="Highest total revenue",
+                        description="Rank products by sum of line_total revenue.",
+                    ),
+                    ClarificationOption(
+                        id="prod_units",
+                        label="Most units sold (quantity)",
+                        description="Rank products by total quantity sold across orders.",
+                    ),
+                    ClarificationOption(
+                        id="prod_orders",
+                        label="Most orders containing the product",
+                        description="Rank products by number of distinct orders.",
+                    ),
+                ],
+            )
+
+        # 3. Ambiguous category ranking
+        if re.search(r"\b(top|best|popular|highest[- ]performing)\s+categor(?:y|ies)\b", q) and not self._has_explicit_metric(q):
+            return AmbiguityResult(
+                is_ambiguous=True,
+                ambiguity_type="metric_undefined",
+                reason="Category ranking depends on whether you care about revenue or unit volume.",
+                clarification_question="How should product categories be ranked?",
+                options=[
+                    ClarificationOption(
+                        id="cat_revenue",
+                        label="Highest total revenue",
+                        description="Sum line_total per product category.",
+                    ),
+                    ClarificationOption(
+                        id="cat_units",
+                        label="Most units sold",
+                        description="Sum quantity sold per product category.",
+                    ),
+                    ClarificationOption(
+                        id="cat_orders",
+                        label="Most orders",
+                        description="Count distinct orders per product category.",
+                    ),
+                ],
+            )
+
+        # 4. Ambiguous recency ("recent orders", "latest sales") without count or date range
+        has_time_or_limit = bool(
+            re.search(r"\b(\d+|last\s+week|last\s+month|today|yesterday|20\d{2}|january|february|march|april|may|june|july|august|september|october|november|december)\b", q)
+        )
+        if re.search(r"\b(recent|latest|newest)\s+(orders?|sales|purchases)\b", q) and not has_time_or_limit:
+            return AmbiguityResult(
+                is_ambiguous=True,
+                ambiguity_type="timeframe_undefined",
+                reason='"Recent orders" does not specify a date window or row limit.',
+                clarification_question="Which timeframe or limit defines recent orders?",
+                options=[
+                    ClarificationOption(
+                        id="recent_30d",
+                        label="Orders from the last 30 days",
+                        description="Filter orders placed within the past 30 days.",
+                    ),
+                    ClarificationOption(
+                        id="recent_7d",
+                        label="Orders from the last 7 days",
+                        description="Filter orders placed within the past 7 days.",
+                    ),
+                    ClarificationOption(
+                        id="recent_10",
+                        label="Most recent 10 orders overall",
+                        description="Sort all orders newest-first and return the top 10.",
+                    ),
+                ],
+            )
+
+        return None
+
+    def detect(
+        self,
+        question: str,
+        intent: IntentAnalysis,
+        schema_prompt: str,
+    ) -> AmbiguityResult:
+        """Return whether clarification is needed along with focused options."""
+        rule_hit = self._rule_based_check(question)
+        if rule_hit is not None:
+            return rule_hit
+
+        # If question already has clear metric & no missing info, skip unnecessary LLM clarification call
+        if intent.metrics and not intent.missing_information:
+            return AmbiguityResult(is_ambiguous=False)
+
+        llm = self._get_llm()
+        if llm is None:
+            return AmbiguityResult(is_ambiguous=False)
+
+        prompt = (
+            f"{schema_prompt}\n\n"
+            f"User Question: {question}\n"
+            f"Extracted Intent: {intent.model_dump_json()}"
+        )
+        try:
+            data = llm.generate_json(AMBIGUITY_SYSTEM_INSTRUCTION, prompt)
+            is_amb = bool(data.get("is_ambiguous", False))
+            if not is_amb:
+                return AmbiguityResult(is_ambiguous=False)
+
+            raw_options: List[ClarificationOption] = []
+            for idx, item in enumerate(data.get("options") or [], start=1):
+                if isinstance(item, dict) and item.get("label"):
+                    raw_options.append(
+                        ClarificationOption(
+                            id=str(item.get("id") or f"opt_{idx}"),
+                            label=str(item["label"]),
+                            description=str(item.get("description") or ""),
+                        )
+                    )
+            if not raw_options:
+                return AmbiguityResult(is_ambiguous=False)
+
+            return AmbiguityResult(
+                is_ambiguous=True,
+                ambiguity_type=str(data.get("ambiguity_type") or "scope_unclear"),
+                reason=str(data.get("reason") or "Multiple interpretations exist for this question."),
+                clarification_question=str(
+                    data.get("clarification_question") or "Please clarify what you want to measure:"
+                ),
+                options=raw_options[:4],
+            )
+        except LLMServiceError:
+            return AmbiguityResult(is_ambiguous=False)

@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>QueryGuard — Ambiguity-Aware &amp; Self-Verifying Text-to-SQL</title>
+  <meta
+    name="description"
+    content="Ask questions about your PostgreSQL e-commerce database in plain English with ambiguity detection, SQLGlot validation, and intent verification."
+  />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header: 3-Zone Contract -->
+    <header class="top-bar">
+      <a href="#" class="brand-wordmark" id="brandHome">QueryGuard</a>
+
+      <nav class="top-nav" aria-label="Primary Navigation">
+        <a href="#query-workspace" class="nav-link">Workspace</a>
+        <a href="#sql-panel" class="nav-link">SQL &amp; Guardrails</a>
+        <a href="#results-panel" class="nav-link">Results</a>
+        <a href="#schema-sidebar" class="nav-link mobile-schema-link">Schema</a>
+      </nav>
+
+      <div class="top-actions">
+        <button type="button" id="resetSessionBtn" class="btn-secondary">New Query</button>
+      </div>
+    </header>
+
+    <!-- Main Two-Column Workspace -->
+    <div class="workspace-grid">
+      <!-- Left Sidebar: Live Database Schema Explorer -->
+      <aside id="schema-sidebar" class="schema-sidebar" aria-label="Database Schema">
+        <div class="sidebar-header">
+          <h2 class="sidebar-title">Database Schema</h2>
+          <span id="dbNameLabel" class="meta-text">queryguard_db</span>
+        </div>
+
+        <div id="healthSummary" class="health-summary" aria-live="polite">
+          <span class="meta-text">Checking backend connection...</span>
+        </div>
+
+        <div id="schemaList" class="schema-list">
+          <div class="skeleton-block"></div>
+          <div class="skeleton-block"></div>
+          <div class="skeleton-block"></div>
+        </div>
+      </aside>
+
+      <!-- Primary Content Viewport -->
+      <main id="query-workspace" class="main-content">
+        <!-- Hero & Question Input -->
+        <section class="panel input-panel">
+          <div class="panel-heading">
+            <p class="eyebrow-text">Natural Language to PostgreSQL · Read-Only Guarded</p>
+            <h1 class="page-title">Ask questions about your sales data in plain English</h1>
+            <p class="page-subtitle">
+              QueryGuard detects ambiguous wording before writing SQL, validates queries with SQLGlot,
+              and verifies alignment with your clarified intent.
+            </p>
+          </div>
+
+          <form id="queryForm" class="query-form" novalidate>
+            <label for="questionInput" class="sr-only">Natural language question</label>
+            <textarea
+              id="questionInput"
+              class="question-input"
+              rows="3"
+              maxlength="600"
+              placeholder="e.g., Show me the best customers, or Total revenue by product category in 2026"
+              required
+            ></textarea>
+
+            <div class="form-footer">
+              <div class="char-meta">
+                <span id="charCount" class="meta-text tabular">0 / 600</span>
+                <span aria-hidden="true" class="meta-sep">·</span>
+                <span class="meta-text">SELECT-only PostgreSQL execution</span>
+              </div>
+              <button type="submit" id="submitQueryBtn" class="btn-primary">
+                Analyze &amp; Run Query
+              </button>
+            </div>
+          </form>
+
+          <!-- Example Question Suggestions -->
+          <div class="examples-block">
+            <span class="examples-label">Try an example:</span>
+            <div class="examples-list" id="exampleButtons">
+              <button type="button" class="example-btn" data-question="Show me the best customers">
+                Show me the best customers
+              </button>
+              <button type="button" class="example-btn" data-question="What are the top products?">
+                What are the top products?
+              </button>
+              <button type="button" class="example-btn" data-question="Show recent orders">
+                Show recent orders
+              </button>
+              <button
+                type="button"
+                class="example-btn"
+                data-question="Show total revenue by product category for delivered orders"
+              >
+                Revenue by category (delivered)
+              </button>
+              <button
+                type="button"
+                class="example-btn"
+                data-question="List top 5 customers by total spending"
+              >
+                Top 5 customers by spending
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Loading Indicator -->
+        <section id="loadingSection" class="panel loading-panel hidden" aria-live="polite">
+          <div class="loading-row">
+            <div class="spinner" aria-hidden="true"></div>
+            <div>
+              <p id="loadingTitle" class="loading-title">Analyzing question intent...</p>
+              <p class="meta-text">Checking ambiguity, schema compatibility, and SQL safety</p>
+            </div>
+          </div>
+          <div class="skeleton-lines">
+            <div class="skeleton-line"></div>
+            <div class="skeleton-line short"></div>
+          </div>
+        </section>
+
+        <!-- Error / Safety Rejection Banner -->
+        <section id="errorSection" class="panel error-panel hidden" role="alert">
+          <div class="status-header">
+            <span id="errorBadge" class="status-label status-danger">Query Blocked</span>
+            <span id="errorMeta" class="meta-text">Safety &amp; Verification Guard</span>
+          </div>
+          <p id="errorMessage" class="error-message"></p>
+        </section>
+
+        <!-- Interactive Clarification Panel -->
+        <section id="clarificationSection" class="panel clarification-panel hidden" aria-live="polite">
+          <div class="status-header">
+            <span class="status-label status-warning">Clarification Needed</span>
+            <span class="meta-text">Ambiguity Detected</span>
+          </div>
+
+          <p id="ambiguityReason" class="ambiguity-reason"></p>
+          <h2 id="clarificationQuestion" class="clarification-question"></h2>
+
+          <div id="clarificationOptions" class="clarification-options"></div>
+
+          <form id="customClarifyForm" class="custom-clarify-form">
+            <label for="customClarifyInput" class="custom-clarify-label">
+              Or specify your own interpretation:
+            </label>
+            <div class="custom-clarify-row">
+              <input
+                type="text"
+                id="customClarifyInput"
+                class="custom-clarify-input"
+                maxlength="300"
+                placeholder="e.g., Rank by total delivered spending in 2026"
+              />
+              <button type="submit" id="customClarifyBtn" class="btn-secondary">
+                Apply Custom
+              </button>
+            </div>
+          </form>
+        </section>
+
+        <!-- SQL Preview, Validation & Explanation Panel -->
+        <section id="sql-panel" class="panel sql-panel hidden">
+          <div class="panel-top-row">
+            <div>
+              <h2 class="section-title">Generated SQL &amp; Verification</h2>
+              <p id="questionSummaryMeta" class="meta-text"></p>
+            </div>
+            <div class="verification-summary">
+              <span id="validationBadge" class="status-label">Validation</span>
+              <span id="verificationBadge" class="status-label">Verification</span>
+              <button type="button" id="copySqlBtn" class="btn-ghost">Copy SQL</button>
+            </div>
+          </div>
+
+          <pre class="sql-code-block"><code id="sqlPreviewCode"></code></pre>
+
+          <div class="explanation-grid">
+            <div class="explanation-item">
+              <h3 class="item-label">Interpreted Question</h3>
+              <p id="interpretationText" class="item-body"></p>
+            </div>
+            <div class="explanation-item">
+              <h3 class="item-label">Query Explanation</h3>
+              <p id="explanationText" class="item-body"></p>
+            </div>
+            <div class="explanation-item">
+              <h3 class="item-label">Intent Verification Note</h3>
+              <p id="verificationReasonText" class="item-body"></p>
+            </div>
+          </div>
+        </section>
+
+        <!-- Results Table Panel -->
+        <section id="results-panel" class="panel results-panel">
+          <div class="panel-top-row">
+            <div>
+              <h2 class="section-title">Query Results</h2>
+              <p id="resultsMeta" class="meta-text tabular">Submit a question to inspect database records.</p>
+            </div>
+            <div class="results-controls hidden" id="resultsControls">
+              <input
+                type="search"
+                id="tableFilterInput"
+                class="table-filter-input"
+                placeholder="Filter visible rows..."
+                aria-label="Filter query results"
+              />
+              <button type="button" id="exportCsvBtn" class="btn-secondary">Download CSV</button>
+            </div>
+          </div>
+
+          <!-- Empty State -->
+          <div id="emptyResultsState" class="empty-state">
+            <p class="empty-title">No query executed yet</p>
+            <p class="empty-subtitle">
+              Enter an English question above or select one of the examples to see ambiguity handling,
+              SQLGlot validation, and PostgreSQL results.
+            </p>
+          </div>
+
+          <!-- Data Table Container -->
+          <div id="tableWrapper" class="table-wrapper hidden">
+            <table id="resultsTable" class="results-table">
+              <thead id="resultsTableHead"></thead>
+              <tbody id="resultsTableBody"></tbody>
+            </table>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <script src="./script.js"></script>
+</body>
+</html>
